@@ -1,5 +1,5 @@
 """航次计划领域服务：提供航次计划的全生命周期管理，作为其他模块的前置依赖。
-支持事务快照回滚。"""
+支持事务快照回滚，并在变更计划时登记改线版本历史（撤回后仍保留旧版本）。"""
 from __future__ import annotations
 
 from typing import Any
@@ -68,14 +68,53 @@ class CruisePlanService(BaseModuleService):
 
         # 变更计划时通知受影响的后置模块
         if action == "变更计划":
+            self._record_route_change_version(entry)
             self._notify_plan_changed(entry)
 
         return entry, f"{self.ENTITY}已{action}"
 
     def _notify_plan_changed(self, entry: dict[str, Any]) -> None:
-        """航次计划变更后通知站位布设等模块标记需重新评估。"""
+        """航次计划变更后通知本航次站位布设重新评估。
+
+        只按本航次编号过滤：不同航次存在同号站位（如甲的 S14 与乙的 S14），
+        变更甲航次不能去改乙航次的站位。
+        """
+        voyage = str(entry.get("航次编号", ""))
         station_rows = store.rows("station_deploy")
         for row in station_rows:
+            if voyage and str(row.get("航次编号", "")) not in ("", voyage):
+                continue
             if row.get("status") in ("已布设", "已作业"):
                 row["plan_changed"] = True
                 row["plan_change_msg"] = "航次计划已变更，请重新评估站位"
+
+    def _record_route_change_version(self, entry: dict[str, Any]) -> None:
+        """变更计划时登记一版改线快照，供撤回时核算恢复依据。"""
+        voyage = str(entry.get("航次编号", ""))
+        if not voyage:
+            return
+        version_no = store.next_route_change_version_no(voyage)
+        snapshot = []
+        for row in store.rows("station_deploy"):
+            if str(row.get("航次编号", "")) != voyage:
+                continue
+            snapshot.append({
+                "站位编号": row.get("站位编号"),
+                "经纬度坐标": row.get("经纬度坐标"),
+                "水深数据": row.get("水深数据"),
+                "采样类型": row.get("采样类型"),
+                "计划作业时间": row.get("计划作业时间"),
+                "作业资格": row.get("作业资格"),
+            })
+        # 旧版本状态改为历史；版本历史本身不删除，撤回后仍可回查。
+        for version in store.route_change_versions():
+            if str(version.get("航次编号")) == voyage and version.get("状态") == "现行":
+                version["状态"] = "历史"
+        store.append_route_change_version({
+            "航次编号": voyage,
+            "version": version_no,
+            "改线名称": f"{voyage}航次第{version_no}次改线",
+            "状态": "现行",
+            "站位快照": snapshot,
+            "备注说明": "由变更计划动作自动登记",
+        })

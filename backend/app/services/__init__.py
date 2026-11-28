@@ -20,10 +20,14 @@ from app.services.diving_ops import DivingOpsService
 from app.services.data_transfer import DataTransferService
 from app.services.track_record import TrackRecordService
 from app.services.results_compile import ResultsCompileService
+from app.services.route_change_withdrawal import RouteChangeWithdrawalService
+from app.services.station_restore_request import StationRestoreRequestService
 
 SERVICES: dict[str, BaseModuleService] = {
     "cruise_plan": CruisePlanService(),
     "station_deploy": StationDeployService(),
+    "route_change_withdrawal": RouteChangeWithdrawalService(),
+    "station_restore_request": StationRestoreRequestService(),
     "equipment_manifest": EquipmentManifestService(),
     "sampling_record": SamplingRecordService(),
     "hydro_measure": HydroMeasureService(),

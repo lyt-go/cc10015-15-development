@@ -5,11 +5,13 @@
 """
 from __future__ import annotations
 
+import copy
 import threading
 import time
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 
-from app.seed import SEED_ROWS
+from app.seed import SEED_ROWS, SEED_ROUTE_CHANGE_VERSIONS
 
 
 class Store:
@@ -18,8 +20,12 @@ class Store:
         self._idempotent_keys: set[str] = set()
         self._locks: dict[str, threading.Lock] = {}
         self._global_lock = threading.Lock()
+        # 事务锁：撤回结论发布等跨行操作在这把锁内完成，避免读到一半新一半旧。
+        self._tx_lock = threading.RLock()
         # 回滚日志：{transaction_id: {module, entry_id, before_snapshot}}
         self._rollback_log: dict[str, dict] = {}
+        # 改线版本历史：独立于业务表保存，撤回后仍保留旧版本作为历史依据。
+        self._route_change_versions: list[dict[str, Any]] = []
         # 重试配置
         self._retry_max: int = 3
         self._retry_delay: float = 0.01
@@ -29,6 +35,7 @@ class Store:
         self._tables = {
             name: [dict(row) for row in rows] for name, rows in SEED_ROWS.items()
         }
+        self._route_change_versions = copy.deepcopy(SEED_ROUTE_CHANGE_VERSIONS)
         self._idempotent_keys.clear()
         self._rollback_log.clear()
 
@@ -89,6 +96,16 @@ class Store:
         with self._global_lock:
             self._idempotent_keys.discard(key)
 
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """跨行事务：持锁期间同一时间只有一个操作能改业务表。
+
+        撤回结论发布要求“不能留一半新站位一半旧站位”，所有受影响站位必须
+        在同一把锁内一次性写完；读请求在拿到一致结果前也走这把锁。
+        """
+        with self._tx_lock:
+            yield
+
     def find_by(self, module: str, field: str, value: Any) -> list[dict[str, Any]]:
         """按字段值查找记录。"""
         rows = self.rows(module)
@@ -144,6 +161,27 @@ class Store:
                 if attempt < retries - 1:
                     time.sleep(self._retry_delay * (attempt + 1))
         return None, False
+
+    # ------------------------------------------------------------------
+    # 改线版本历史：独立保存，不随站位当前状态被覆盖或撤回而丢失。
+    # ------------------------------------------------------------------
+    def route_change_versions(self) -> list[dict[str, Any]]:
+        with self._global_lock:
+            return self._route_change_versions
+
+    def append_route_change_version(self, version: dict[str, Any]) -> dict[str, Any]:
+        with self._global_lock:
+            self._route_change_versions.append(dict(version))
+            return dict(version)
+
+    def next_route_change_version_no(self, voyage_no: str) -> int:
+        with self._global_lock:
+            existing = [
+                int(v.get("version", 0))
+                for v in self._route_change_versions
+                if str(v.get("航次编号")) == str(voyage_no)
+            ]
+            return max(existing, default=0) + 1
 
     def overview(self) -> dict[str, object]:
         modules: list[dict[str, object]] = []

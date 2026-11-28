@@ -12,7 +12,7 @@ class StationDeployService(BaseModuleService):
     MODULE = "station_deploy"
     ENTITY = "站位记录"
     OPERATION_TERM = "确认站位"
-    LIST_FIELDS = ["站位编号", "经纬度坐标", "水深数据", "采样类型", "计划作业时间", "实际作业时间", "布设人", "备注说明"]
+    LIST_FIELDS = ["航次编号", "站位编号", "经纬度坐标", "水深数据", "采样类型", "计划作业时间", "实际作业时间", "布设人", "备注说明"]
     REQUIRED_FIELDS = ["站位编号", "经纬度坐标", "水深数据"]
     STATUS_ORDER = ["待布设", "已布设", "已作业", "已跳过"]
     ACTION_RULES = {"确认站位": "已布设", "开始作业": "已作业", "跳过站位": "已跳过"}

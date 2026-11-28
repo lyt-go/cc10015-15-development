@@ -29,3 +29,5 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+    # 动作附加参数：如撤回结论、涉及站位、下次安排等；普通动作留空即可。
+    params: dict[str, Any] = Field(default_factory=dict)

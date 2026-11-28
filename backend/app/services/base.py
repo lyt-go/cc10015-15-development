@@ -1,6 +1,7 @@
 """模块服务基类：共享查询、登记、动作和统计骨架，支持跨模块联动。"""
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from app.store import store
@@ -30,24 +31,31 @@ class BaseModuleService:
         page: int = 1,
         size: int = 20,
     ) -> tuple[list[dict[str, Any]], int]:
-        rows = list(store.rows(self.MODULE))
-        for field, expected in (filters or {}).items():
-            if field in self.LIST_FIELDS:
+        # 在事务锁内取快照：撤回发布期间不会读到一半新、一半旧的站位安排。
+        with store.transaction():
+            rows = copy.deepcopy(list(store.rows(self.MODULE)))
+            for field, expected in (filters or {}).items():
+                if field in self.LIST_FIELDS:
+                    rows = [
+                        row for row in rows
+                        if expected.casefold() in str(row.get(field, "")).casefold()
+                    ]
+            if keyword and self.LIST_FIELDS:
+                field = self.LIST_FIELDS[0]
                 rows = [
                     row for row in rows
-                    if expected.casefold() in str(row.get(field, "")).casefold()
+                    if keyword.casefold() in str(row.get(field, "")).casefold()
                 ]
-        if keyword and self.LIST_FIELDS:
-            field = self.LIST_FIELDS[0]
-            rows = [row for row in rows if keyword.casefold() in str(row.get(field, "")).casefold()]
-        if status:
-            rows = [row for row in rows if row.get("status") == status]
-        total = len(rows)
-        start = (page - 1) * size
-        return rows[start:start + size], total
+            if status:
+                rows = [row for row in rows if row.get("status") == status]
+            total = len(rows)
+            start = (page - 1) * size
+            return rows[start:start + size], total
 
     def get_entry(self, entry_id: int) -> dict[str, Any] | None:
-        return store.find(self.MODULE, entry_id)
+        with store.transaction():
+            row = store.find(self.MODULE, entry_id)
+            return copy.deepcopy(row) if row is not None else None
 
     def create_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
         missing = [

@@ -52,6 +52,8 @@ npm run dev
 | --- | --- | --- | --- |
 | 航次计划 | `cruise_plan` | 航次计划书 | 航次编号、调查海域、起止日期 |
 | 站位布设 | `station_deploy` | 站位记录 | 站位编号、经纬度坐标、水深数据 |
+| 改线撤回 | `route_change_withdrawal` | 改线撤回回执 | 撤回编号、航次编号、撤回改线版本、可恢复/待复核站位 |
+| 站位恢复 | `station_restore_request` | 站位恢复请求 | 回执编号、站位编号、恢复状态、下次安排 |
 | 设备清单 | `equipment_manifest` | 设备记录 | 设备名称、设备类型、出厂编号 |
 | 采样记录 | `sampling_record` | 采样单 | 采样站位、采样深度、样品类型 |
 | 水文测量 | `hydro_measure` | 水文剖面 | 测量站位、温度剖面、盐度剖面 |

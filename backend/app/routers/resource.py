@@ -111,7 +111,23 @@ def module_snapshot(module: str) -> dict[str, Any]:
         cross["plan_changed"] = plan_changed
         results_rows = store.rows("results_compile")
         cross["total_results"] = len(results_rows)
-    
+    elif module == "route_change_withdrawal":
+        from app.services.route_change_withdrawal import RESTORE_MODULE, LATE_REVIEW_MODULE
+        receipts = store.rows("route_change_withdrawal")
+        restore_rows = store.rows(RESTORE_MODULE)
+        cross["pending_restore"] = sum(1 for r in restore_rows if r.get("恢复状态") == "待恢复")
+        cross["pending_review"] = sum(1 for r in restore_rows if r.get("恢复状态") == "待复核")
+        cross["published"] = sum(1 for r in receipts if r.get("status") == "已发布")
+        cross["late_reviews"] = len(store.rows(LATE_REVIEW_MODULE))
+        cross["history_versions"] = len(store.route_change_versions())
+    elif module == "station_restore_request":
+        from app.services.route_change_withdrawal import RESTORE_MODULE
+        rows = store.rows(RESTORE_MODULE)
+        cross["unrecovered"] = sum(
+            1 for r in rows if r.get("恢复状态") in ("待恢复", "恢复失败"))
+        cross["reviewed"] = sum(1 for r in rows if r.get("恢复状态") == "已复核")
+        cross["restored"] = sum(1 for r in rows if r.get("恢复状态") == "已恢复")
+
     base["cross_reference"] = cross
     return base
 
@@ -134,10 +150,30 @@ def cross_links() -> dict[str, Any]:
         "analysis_request": [{"target": "sample_registry", "label": "样品入库校验", "field": "sample_status", "desc": "批准前校验样品是否入库"}],
         "cruise_log": [{"target": "equipment_manifest", "label": "设备安全审核", "field": "safety_review_required", "desc": "异常事件触发设备安全审核"}],
         "crew_schedule": [{"target": "diving_ops", "label": "潜水作业取消", "field": "aborted_dives", "desc": "排班调整影响潜水可执行性"}],
+        "route_change_withdrawal": [
+            {"target": "cruise_plan", "label": "改线版本历史", "field": "history_versions", "desc": "撤回第二次改线后，第一次改线仍保留为历史依据"},
+            {"target": "station_deploy", "label": "受影响站位", "field": "pending_restore", "desc": "撤回只作用于本航次，禁止复原其他航次同号站位"},
+            {"target": "station_restore_request", "label": "恢复请求", "field": "pending_review", "desc": "恢复请求关联回执，待领队复核的站位不能发布结论"},
+        ],
+        "station_restore_request": [
+            {"target": "route_change_withdrawal", "label": "关联回执", "field": "unrecovered", "desc": "恢复请求必须关联改线撤回回执"},
+            {"target": "station_deploy", "label": "已作业原坐标", "field": "reviewed", "desc": "已实地作业的坐标保留在原作业记录，恢复只登记下次安排"},
+        ],
     }
     for source, target_list in module_links.items():
         links.append({"source": source, "links": target_list})
     return {"links": links}
+
+
+@router.get("/route_change_versions")
+def route_change_versions(voyage: str | None = Query(default=None)) -> dict[str, Any]:
+    """改线版本历史：撤回后旧版本仍保留，作为历史依据。
+
+    必须在 /{module} 之前登记，避免被动态模块名抢先匹配。
+    """
+    service = _withdrawal_service()
+    items = service.versions(voyage)
+    return {"items": items, "total": len(items)}
 
 
 @router.get("/{module}", response_model=PageResult[dict])
@@ -213,5 +249,72 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    if payload.params:
+        # 支持附加参数的动作（改线撤回、恢复请求等），普通动作兼容原签名。
+        try:
+            entry, message = service.run_action(entry_id, payload.action.strip(), payload.params)
+        except TypeError:
+            entry, message = service.run_action(entry_id, payload.action.strip())
+    else:
+        entry, message = service.run_action(entry_id, payload.action.strip())
     return ActionResult(ok=entry is not None, message=message, entry=entry)
+
+
+# ----------------------------------------------------------------------
+# 改线撤回回执专用查询：受影响站位、恢复请求、晚到复核、已作业回查、版本历史。
+# 固定路径必须在 /{module}/{entry_id} 之前登记，避免被动态路径抢先匹配。
+# ----------------------------------------------------------------------
+def _withdrawal_service():
+    service = require_service("route_change_withdrawal")
+    return service
+
+
+@router.get("/route_change_withdrawal/{entry_id}/affected")
+def withdrawal_affected(entry_id: int) -> dict[str, Any]:
+    """回查撤回影响范围：哪些站位可恢复、哪些仍需领队复核。"""
+    result = _withdrawal_service().affected_stations(entry_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"改线撤回回执 {entry_id} 不存在")
+    return result
+
+
+@router.get("/route_change_withdrawal/{entry_id}/restore-requests")
+def withdrawal_restore_requests(entry_id: int) -> dict[str, Any]:
+    service = _withdrawal_service()
+    if service.get_entry(entry_id) is None:
+        raise HTTPException(status_code=404, detail=f"改线撤回回执 {entry_id} 不存在")
+    items = service.restore_requests(entry_id)
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/route_change_withdrawal/{entry_id}/late-reviews")
+def withdrawal_late_reviews(entry_id: int) -> dict[str, Any]:
+    service = _withdrawal_service()
+    if service.get_entry(entry_id) is None:
+        raise HTTPException(status_code=404, detail=f"改线撤回回执 {entry_id} 不存在")
+    items = service.late_reviews(entry_id)
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/route_change_withdrawal/{entry_id}/completed-work")
+def withdrawal_completed_work(entry_id: int) -> dict[str, Any]:
+    """供调查队回查：已实地作业站位及原作业坐标。"""
+    result = _withdrawal_service().completed_work(entry_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"改线撤回回执 {entry_id} 不存在")
+    return result
+
+
+@router.get("/station_restore_request/by-receipt/{receipt_id}")
+def restore_requests_by_receipt(receipt_id: int) -> dict[str, Any]:
+    service = require_service("station_restore_request")
+    items = service.by_receipt(receipt_id)
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/station_restore_request/unrecovered/{receipt_id}")
+def restore_requests_unrecovered(receipt_id: int) -> dict[str, Any]:
+    """未恢复站位：恢复失败后可以继续办理剩下的部分。"""
+    service = require_service("station_restore_request")
+    items = service.unrecovered(receipt_id)
+    return {"items": items, "total": len(items)}
